@@ -19,7 +19,7 @@ interface UsuarioEmpresa {
   empresas?: { nome: string } | null
 }
 interface Reserva {
-  id: string; user_id: string; localizador: string
+  id: string; user_id: string; empresa_id: string | null; localizador: string
   origem: string; destino: string; data_voo: string | null
   passageiro_nome: string | null; valor: number | null; status: string; created_at: string
 }
@@ -237,6 +237,8 @@ export default function Admin() {
   const [passageiros, setPassageiros] = useState<Passageiro[]>([])
   const [filtroEmpresaPassageiro, setFiltroEmpresaPassageiro] = useState('')
   const [confirmandoExclusao, setConfirmandoExclusao] = useState<string | null>(null)
+  const [confirmandoEmpresa, setConfirmandoEmpresa] = useState<string | null>(null)
+  const [erroExcluirEmpresa, setErroExcluirEmpresa] = useState('')
   const [filtroStatusLead, setFiltroStatusLead] = useState('')
   const [salvandoStatusLead, setSalvandoStatusLead] = useState<string | null>(null)
 
@@ -387,6 +389,35 @@ export default function Admin() {
     const { error } = await supabase.from('chamados').update({ status: novoStatus }).eq('id', chamado.id)
     if (!error) setChamados(prev => prev.map(c => c.id === chamado.id ? { ...c, status: novoStatus } : c))
     setSalvandoStatusChamado(null)
+  }
+
+  // Quantas reservas cada empresa tem. Reserva antiga pode não ter empresa_id
+  // gravado, então o vínculo do usuário serve de segunda via.
+  function reservasDaEmpresa(empresaId: string) {
+    return reservas.filter(r =>
+      r.empresa_id === empresaId || mapaInfo[r.user_id]?.empresa_id === empresaId,
+    ).length
+  }
+
+  async function excluirEmpresa(empresa: Empresa) {
+    setErroExcluirEmpresa('')
+    const supabase = createClient()
+    const { error } = await supabase.from('empresas').delete().eq('id', empresa.id)
+    if (error) {
+      // A reserva referencia a empresa sem cascata: o banco recusa apagar
+      // quem tem histórico de compra. É proteção, não defeito.
+      setErroExcluirEmpresa(
+        /foreign key|violates/i.test(error.message)
+          ? `${empresa.nome} tem viagens registradas e não pode ser excluída. Use Desativar para tirá-la de operação sem perder o histórico.`
+          : `Não conseguimos excluir agora: ${error.message}`,
+      )
+      setConfirmandoEmpresa(null)
+      return
+    }
+    setEmpresas(prev => prev.filter(x => x.id !== empresa.id))
+    setUsuarios(prev => prev.filter(u => u.empresa_id !== empresa.id))
+    setPassageiros(prev => prev.filter(x => x.empresa_id !== empresa.id))
+    setConfirmandoEmpresa(null)
   }
 
   async function excluirPassageiro(id: string) {
@@ -543,6 +574,12 @@ export default function Admin() {
                 </button>
               </div>
 
+              {erroExcluirEmpresa && (
+                <div className="px-6 py-3 border-b border-gray-100" style={{ backgroundColor: '#FEF3F2' }}>
+                  <p className="text-sm" style={{ color: '#B42318' }}>{erroExcluirEmpresa}</p>
+                </div>
+              )}
+
               {empresas.length === 0 ? (
                 <div className="py-16 text-center text-gray-400 text-sm">Nenhuma empresa cadastrada.</div>
               ) : (
@@ -566,14 +603,52 @@ export default function Admin() {
                               {e.ativa ? 'Ativa' : 'Inativa'}
                             </span>
                           </td>
-                          <td className="py-3.5 px-4">
-                            <button
-                              onClick={() => toggleAtiva(e)}
-                              className="text-xs font-medium underline transition-colors"
-                              style={{ color: e.ativa ? '#dc2626' : '#16a34a' }}
-                            >
-                              {e.ativa ? 'Desativar' : 'Ativar'}
-                            </button>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            {confirmandoEmpresa === e.id ? (
+                              <span className="inline-flex items-center gap-2">
+                                <span className="text-xs text-gray-500">
+                                  Excluir {e.nome}? Some junto: usuários vinculados, política e passageiros salvos.
+                                </span>
+                                <button
+                                  onClick={() => excluirEmpresa(e)}
+                                  className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white"
+                                  style={{ backgroundColor: '#dc2626' }}
+                                >
+                                  Excluir
+                                </button>
+                                <button
+                                  onClick={() => setConfirmandoEmpresa(null)}
+                                  className="text-xs font-semibold px-2.5 py-1 rounded-lg border border-gray-200 text-gray-600"
+                                >
+                                  Cancelar
+                                </button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-4">
+                                <button
+                                  onClick={() => toggleAtiva(e)}
+                                  className="text-xs font-medium underline transition-colors"
+                                  style={{ color: e.ativa ? '#dc2626' : '#16a34a' }}
+                                >
+                                  {e.ativa ? 'Desativar' : 'Ativar'}
+                                </button>
+                                {reservasDaEmpresa(e.id) === 0 ? (
+                                  <button
+                                    onClick={() => { setErroExcluirEmpresa(''); setConfirmandoEmpresa(e.id) }}
+                                    className="text-xs font-medium text-gray-400 hover:text-red-600 transition-colors"
+                                  >
+                                    Excluir
+                                  </button>
+                                ) : (
+                                  <span
+                                    className="text-xs text-gray-300"
+                                    title="Empresa com viagens registradas não pode ser excluída. Use Desativar."
+                                  >
+                                    {reservasDaEmpresa(e.id)} {reservasDaEmpresa(e.id) === 1 ? 'viagem' : 'viagens'}
+                                  </span>
+                                )}
+                              </span>
+                            )}
                           </td>
                         </tr>
                       ))}
