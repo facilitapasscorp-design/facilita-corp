@@ -55,7 +55,28 @@ interface Passageiro {
   tipo: 'ADT' | 'CHD' | 'INF'; created_at: string
 }
 
-type Secao = 'empresas' | 'usuarios' | 'reservas' | 'politicas' | 'chamados' | 'contatos' | 'passageiros'
+type Secao = 'empresas' | 'usuarios' | 'reservas' | 'politicas' | 'chamados' | 'contatos' | 'passageiros' | 'bilhetes'
+
+/**
+ * Bilhete não voado (crédito residual).
+ *
+ * Controle 100% manual: nada aqui vem da consolidadora nem da tabela
+ * `reservas`. Por isso empresa e passageiro são texto solto, e não relação —
+ * o crédito pode ser de uma empresa que nem usa a plataforma.
+ */
+type Bilhete = {
+  id: string
+  localizador: string
+  passageiro: string
+  empresa: string | null
+  companhia: string | null
+  data_cancelamento: string | null
+  prazo_utilizacao: string | null
+  valor_residual: number | null
+  status: string
+  observacao: string | null
+  created_at: string
+}
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 function mascaraCNPJ(v: string) {
@@ -70,6 +91,18 @@ function formatData(d: string | null) {
 function formatValor(v: number | null) {
   if (!v) return '—'
   return v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+}
+/** Dias até o prazo. Negativo quando já venceu, null quando não há prazo. */
+function diasAtePrazo(prazo: string | null): number | null {
+  if (!prazo) return null
+  const hoje = new Date(); hoje.setHours(0, 0, 0, 0)
+  const alvo = new Date(prazo + 'T12:00:00'); alvo.setHours(0, 0, 0, 0)
+  return Math.round((alvo.getTime() - hoje.getTime()) / 86400000)
+}
+const BILHETE_VAZIO = {
+  localizador: '', passageiro: '', empresa: '', companhia: '',
+  data_cancelamento: '', prazo_utilizacao: '', valor_residual: '',
+  status: 'A usar', observacao: '',
 }
 const STATUS_BADGE: Record<string, { bg: string; color: string }> = {
   Ativa:     { bg: '#dcfce7', color: '#16a34a' },
@@ -165,6 +198,15 @@ function IconContato({ cls }: { cls: string }) {
 }
 
 // ── Modal wrapper ──────────────────────────────────────────────────────────
+function IconBilhete({ cls }: { cls: string }) {
+  return (
+    <svg className={cls} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+      <path strokeLinecap="round" strokeLinejoin="round"
+        d="M15 5v2m0 4v2m0 4v2M5 5h14a2 2 0 012 2v3a2 2 0 000 4v3a2 2 0 01-2 2H5a2 2 0 01-2-2v-3a2 2 0 000-4V7a2 2 0 012-2z" />
+    </svg>
+  )
+}
+
 function Modal({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
   return (
     <div
@@ -242,6 +284,16 @@ export default function Admin() {
   const [filtroStatusLead, setFiltroStatusLead] = useState('')
   const [salvandoStatusLead, setSalvandoStatusLead] = useState<string | null>(null)
 
+  // Bilhetes não voados (planilha manual)
+  const [bilhetes, setBilhetes] = useState<Bilhete[]>([])
+  const [modalBilhete, setModalBilhete] = useState(false)
+  const [editandoBilhete, setEditandoBilhete] = useState<string | null>(null)
+  const [formBilhete, setFormBilhete] = useState({ ...BILHETE_VAZIO })
+  const [salvandoBilhete, setSalvandoBilhete] = useState(false)
+  const [erroBilhete, setErroBilhete] = useState('')
+  const [confirmandoBilhete, setConfirmandoBilhete] = useState<string | null>(null)
+  const [filtroStatusBilhete, setFiltroStatusBilhete] = useState('A usar')
+
   useEffect(() => {
     const supabase = createClient()
     supabase.auth.getSession().then(async ({ data }) => {
@@ -254,7 +306,7 @@ export default function Admin() {
   }, [router])
 
   async function carregarTudo(supabase: ReturnType<typeof createClient>) {
-    const [empRes, usrRes, resRes, polRes, chamRes, leadRes, passRes] = await Promise.all([
+    const [empRes, usrRes, resRes, polRes, chamRes, leadRes, passRes, bilhRes] = await Promise.all([
       supabase.from('empresas').select('*').order('nome'),
       supabase.from('usuarios_empresas').select('*, empresas(nome)').order('created_at', { ascending: false }),
       supabase.from('reservas').select('*').order('created_at', { ascending: false }),
@@ -262,6 +314,8 @@ export default function Admin() {
       supabase.from('chamados').select('*').order('created_at', { ascending: false }),
       supabase.from('leads').select('*').order('created_at', { ascending: false }),
       supabase.from('passageiros').select('*').order('nome'),
+      supabase.from('bilhetes_nao_voados').select('*')
+        .order('prazo_utilizacao', { ascending: true, nullsFirst: false }),
     ])
     setEmpresas((empRes.data ?? []) as Empresa[])
     setUsuarios((usrRes.data ?? []) as UsuarioEmpresa[])
@@ -269,6 +323,7 @@ export default function Admin() {
     setChamados((chamRes.data ?? []) as Chamado[])
     setLeads((leadRes.data ?? []) as Lead[])
     setPassageiros((passRes.data ?? []) as Passageiro[])
+    setBilhetes((bilhRes.data ?? []) as Bilhete[])
 
     const mapa: Record<string, InfoUsuario> = {}
     for (const u of (usrRes.data ?? []) as UsuarioEmpresa[]) {
@@ -441,6 +496,80 @@ export default function Admin() {
     setSalvandoStatusLead(null)
   }
 
+  // ── Bilhetes não voados ──────────────────────────────────────────────
+  function abrirNovoBilhete() {
+    setEditandoBilhete(null); setFormBilhete({ ...BILHETE_VAZIO })
+    setErroBilhete(''); setModalBilhete(true)
+  }
+
+  function abrirEditarBilhete(b: Bilhete) {
+    setEditandoBilhete(b.id)
+    setFormBilhete({
+      localizador:       b.localizador ?? '',
+      passageiro:        b.passageiro ?? '',
+      empresa:           b.empresa ?? '',
+      companhia:         b.companhia ?? '',
+      data_cancelamento: b.data_cancelamento ?? '',
+      prazo_utilizacao:  b.prazo_utilizacao ?? '',
+      valor_residual:    b.valor_residual != null ? String(b.valor_residual) : '',
+      status:            b.status ?? 'A usar',
+      observacao:        b.observacao ?? '',
+    })
+    setErroBilhete(''); setModalBilhete(true)
+  }
+
+  async function salvarBilhete() {
+    if (!formBilhete.localizador.trim() || !formBilhete.passageiro.trim()) {
+      setErroBilhete('Localizador e passageiro são obrigatórios.'); return
+    }
+    setSalvandoBilhete(true); setErroBilhete('')
+    // Campo vazio vira null, não string vazia: data vazia quebraria o tipo
+    // `date` do Postgres, e '' num select viraria uma opção inválida.
+    const dados = {
+      localizador:       formBilhete.localizador.trim().toUpperCase(),
+      passageiro:        formBilhete.passageiro.trim(),
+      empresa:           formBilhete.empresa.trim() || null,
+      companhia:         formBilhete.companhia || null,
+      data_cancelamento: formBilhete.data_cancelamento || null,
+      prazo_utilizacao:  formBilhete.prazo_utilizacao || null,
+      valor_residual:    formBilhete.valor_residual ? Number(formBilhete.valor_residual) : null,
+      status:            formBilhete.status,
+      observacao:        formBilhete.observacao.trim() || null,
+    }
+    const supabase = createClient()
+    if (editandoBilhete) {
+      const { data, error } = await supabase.from('bilhetes_nao_voados')
+        .update(dados).eq('id', editandoBilhete).select().single()
+      setSalvandoBilhete(false)
+      if (error) { setErroBilhete(error.message); return }
+      setBilhetes(prev => prev.map(b => b.id === editandoBilhete ? (data as Bilhete) : b))
+    } else {
+      const { data, error } = await supabase.from('bilhetes_nao_voados')
+        .insert(dados).select().single()
+      setSalvandoBilhete(false)
+      if (error) { setErroBilhete(error.message); return }
+      setBilhetes(prev => [...prev, data as Bilhete])
+    }
+    setModalBilhete(false); setEditandoBilhete(null)
+  }
+
+  async function excluirBilhete(id: string) {
+    const { error } = await createClient().from('bilhetes_nao_voados').delete().eq('id', id)
+    setConfirmandoBilhete(null)
+    if (!error) setBilhetes(prev => prev.filter(b => b.id !== id))
+  }
+
+  const bilhetesFiltrados = bilhetes
+    .filter(b => !filtroStatusBilhete || b.status === filtroStatusBilhete)
+    .sort((a, b) => {
+      // Sem prazo vai pro fim: não dá pra cobrar o que não tem data.
+      if (!a.prazo_utilizacao) return 1
+      if (!b.prazo_utilizacao) return -1
+      return a.prazo_utilizacao.localeCompare(b.prazo_utilizacao)
+    })
+
+  const totalResidual = bilhetesFiltrados.reduce((s, b) => s + (b.valor_residual ?? 0), 0)
+
   // Reservas filtradas
   const reservasFiltradas = reservas.filter(r => {
     const info = mapaInfo[r.user_id]
@@ -465,6 +594,14 @@ export default function Admin() {
     p => !filtroEmpresaPassageiro || p.empresa_id === filtroEmpresaPassageiro,
   )
 
+  // Alerta do menu: crédito ainda por usar que vence nos próximos 60 dias,
+  // ou que já venceu sem ninguém ter marcado.
+  const bilhetesAlerta = bilhetes.filter(b => {
+    if (b.status !== 'A usar') return false
+    const d = diasAtePrazo(b.prazo_utilizacao)
+    return d !== null && d <= 60
+  }).length
+
   const navItems: { id: Secao; label: string; icon: (active: boolean) => React.ReactNode; badge?: number }[] = [
     { id: 'empresas',  label: 'Empresas',  icon: a => <IconPredio   cls={`w-5 h-5 ${a ? 'text-white' : 'text-white/50'}`} /> },
     { id: 'usuarios',  label: 'Usuários',  icon: a => <IconPessoa   cls={`w-5 h-5 ${a ? 'text-white' : 'text-white/50'}`} /> },
@@ -473,6 +610,7 @@ export default function Admin() {
     { id: 'chamados',  label: 'Chamados',  icon: a => <IconChamado  cls={`w-5 h-5 ${a ? 'text-white' : 'text-white/50'}`} />, badge: chamadosAbertos },
     { id: 'contatos',  label: 'Contatos',  icon: a => <IconContato  cls={`w-5 h-5 ${a ? 'text-white' : 'text-white/50'}`} />, badge: leadsNovos },
     { id: 'passageiros', label: 'Passageiros', icon: a => <IconPassageiro cls={`w-5 h-5 ${a ? 'text-white' : 'text-white/50'}`} /> },
+    { id: 'bilhetes',  label: 'Não voados', icon: a => <IconBilhete cls={`w-5 h-5 ${a ? 'text-white' : 'text-white/50'}`} />, badge: bilhetesAlerta },
   ]
 
   if (carregando) {
@@ -1047,6 +1185,132 @@ export default function Admin() {
           )}
 
           {/* ── PASSAGEIROS ──────────────────────────────────────── */}
+          {secao === 'bilhetes' && (
+            <div className="bg-white rounded-2xl shadow-xl overflow-hidden">
+              <div className="flex items-center justify-between px-6 py-5 border-b border-gray-100 flex-wrap gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-gray-900">Bilhetes não voados</h2>
+                  <p className="text-sm text-gray-500 mt-0.5">
+                    Controle manual do crédito residual. Nada vem da consolidadora, tudo é digitado aqui.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={filtroStatusBilhete}
+                    onChange={e => setFiltroStatusBilhete(e.target.value)}
+                    className="px-3 py-2 border border-gray-200 rounded-lg text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+                  >
+                    <option value="">Todos</option>
+                    <option value="A usar">A usar</option>
+                    <option value="Utilizado">Utilizado</option>
+                    <option value="Vencido">Vencido</option>
+                  </select>
+                  <button onClick={abrirNovoBilhete}
+                    className="px-4 py-2 rounded-lg text-sm font-semibold text-white hover:opacity-80 transition-opacity"
+                    style={{ backgroundColor: '#18283A' }}>
+                    + Novo bilhete
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-6 py-2 bg-gray-50 border-b border-gray-100 text-xs text-gray-400 flex items-center justify-between flex-wrap gap-2">
+                <span>
+                  {bilhetesFiltrados.length} {bilhetesFiltrados.length === 1 ? 'bilhete' : 'bilhetes'}
+                  {bilhetesAlerta > 0 && (
+                    <span className="ml-2 text-amber-600 font-semibold">
+                      {bilhetesAlerta} vencendo ou vencido
+                    </span>
+                  )}
+                </span>
+                <span>Residual somado: <b className="text-gray-600">{formatValor(totalResidual)}</b></span>
+              </div>
+
+              {bilhetesFiltrados.length === 0 ? (
+                <div className="py-16 text-center text-gray-400 text-sm">
+                  Nenhum bilhete cadastrado. Clique em Novo bilhete para começar.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <TableHead cols={['Localizador', 'Passageiro', 'Empresa', 'Cia', 'Cancelamento', 'Prazo', 'Residual', 'Status', '']} />
+                    <tbody className="divide-y divide-gray-50">
+                      {bilhetesFiltrados.map(b => {
+                        const dias = diasAtePrazo(b.prazo_utilizacao)
+                        // A cor só faz sentido no que ainda está por usar.
+                        const alerta = b.status === 'A usar' && dias !== null
+                        const vencido = alerta && dias! < 0
+                        const perto   = alerta && dias! >= 0 && dias! <= 60
+                        const fundo = vencido ? 'bg-red-50 hover:bg-red-100'
+                                    : perto   ? 'bg-amber-50 hover:bg-amber-100'
+                                    : 'hover:bg-gray-50'
+                        const corPrazo = vencido ? 'text-red-600 font-semibold'
+                                       : perto   ? 'text-amber-700 font-semibold'
+                                       : 'text-gray-500'
+                        return (
+                          <tr key={b.id} className={`${fundo} transition-colors`}>
+                            <td className="py-3.5 px-4 text-sm font-mono font-semibold text-gray-900 whitespace-nowrap">{b.localizador}</td>
+                            <td className="py-3.5 px-4 text-sm text-gray-700 whitespace-nowrap">{b.passageiro}</td>
+                            <td className="py-3.5 px-4 text-sm text-gray-700 whitespace-nowrap">{b.empresa || '—'}</td>
+                            <td className="py-3.5 px-4 text-sm text-gray-600 whitespace-nowrap">{b.companhia || '—'}</td>
+                            <td className="py-3.5 px-4 text-sm text-gray-500 whitespace-nowrap">{formatData(b.data_cancelamento)}</td>
+                            <td className={`py-3.5 px-4 text-sm whitespace-nowrap ${corPrazo}`}>{formatData(b.prazo_utilizacao)}</td>
+                            <td className="py-3.5 px-4 text-sm text-gray-900 font-semibold whitespace-nowrap">{formatValor(b.valor_residual)}</td>
+                            <td className="py-3.5 px-4 whitespace-nowrap">
+                              <span className="text-xs font-semibold px-2.5 py-1 rounded-full"
+                                style={
+                                  b.status === 'Utilizado' ? { backgroundColor: '#dcfce7', color: '#16a34a' }
+                                  : b.status === 'Vencido'  ? { backgroundColor: '#fee2e2', color: '#dc2626' }
+                                  : { backgroundColor: '#dbeafe', color: '#2563eb' }
+                                }>
+                                {b.status}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                              {confirmandoBilhete === b.id ? (
+                                <span className="inline-flex items-center gap-2">
+                                  <span className="text-xs text-gray-500">Excluir?</span>
+                                  <button onClick={() => excluirBilhete(b.id)}
+                                    className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white"
+                                    style={{ backgroundColor: '#dc2626' }}>
+                                    Sim
+                                  </button>
+                                  <button onClick={() => setConfirmandoBilhete(null)}
+                                    className="text-xs font-semibold px-2.5 py-1 rounded-lg border border-gray-200 text-gray-600">
+                                    Não
+                                  </button>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-3">
+                                  <button onClick={() => abrirEditarBilhete(b)}
+                                    className="text-xs font-semibold text-gray-600 hover:text-gray-900">
+                                    Editar
+                                  </button>
+                                  <button onClick={() => setConfirmandoBilhete(b.id)}
+                                    className="text-xs font-semibold text-red-500 hover:text-red-700">
+                                    Excluir
+                                  </button>
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                  {bilhetesFiltrados.some(b => b.observacao) && (
+                    <div className="px-6 py-4 border-t border-gray-100 space-y-2">
+                      {bilhetesFiltrados.filter(b => b.observacao).map(b => (
+                        <p key={b.id} className="text-xs text-gray-500">
+                          <b className="font-mono text-gray-700">{b.localizador}</b> · {b.observacao}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {secao === 'passageiros' && (
             <div className="bg-white rounded-2xl shadow-xl overflow-hidden">
               <div className="flex items-center justify-between px-6 py-5 border-b border-gray-100 flex-wrap gap-3">
@@ -1238,6 +1502,102 @@ export default function Admin() {
                 className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white hover:opacity-80 transition-opacity disabled:opacity-50"
                 style={{ backgroundColor: '#18283A' }}>
                 {salvandoUsuario ? 'Criando...' : 'Criar usuário'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {modalBilhete && (
+        <Modal onClose={() => { setModalBilhete(false); setEditandoBilhete(null) }}>
+          <h3 className="text-lg font-bold text-gray-900 mb-1">
+            {editandoBilhete ? 'Editar bilhete' : 'Novo bilhete não voado'}
+          </h3>
+          <p className="text-sm text-gray-500 mb-5">
+            Preenchimento manual. Nada é buscado na consolidadora.
+          </p>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-sm font-medium text-gray-700 block mb-1.5">Localizador *</label>
+                <input type="text" placeholder="ABC123" value={formBilhete.localizador}
+                  onChange={e => setFormBilhete(p => ({ ...p, localizador: e.target.value.toUpperCase() }))}
+                  className={INPUT} />
+              </div>
+              <div>
+                <label className="text-sm font-medium text-gray-700 block mb-1.5">Companhia</label>
+                <select value={formBilhete.companhia}
+                  onChange={e => setFormBilhete(p => ({ ...p, companhia: e.target.value }))}
+                  className={INPUT}>
+                  <option value="">Selecione</option>
+                  <option value="Azul">Azul</option>
+                  <option value="Gol">Gol</option>
+                  <option value="Latam">Latam</option>
+                  <option value="Outra">Outra</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="text-sm font-medium text-gray-700 block mb-1.5">Passageiro *</label>
+              <input type="text" placeholder="Nome completo" value={formBilhete.passageiro}
+                onChange={e => setFormBilhete(p => ({ ...p, passageiro: e.target.value }))}
+                className={INPUT} />
+            </div>
+            <div>
+              <label className="text-sm font-medium text-gray-700 block mb-1.5">Empresa</label>
+              <input type="text" placeholder="Nome da empresa" value={formBilhete.empresa}
+                onChange={e => setFormBilhete(p => ({ ...p, empresa: e.target.value }))}
+                className={INPUT} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-sm font-medium text-gray-700 block mb-1.5">Data do cancelamento</label>
+                <input type="date" value={formBilhete.data_cancelamento}
+                  onChange={e => setFormBilhete(p => ({ ...p, data_cancelamento: e.target.value }))}
+                  className={INPUT} />
+              </div>
+              <div>
+                <label className="text-sm font-medium text-gray-700 block mb-1.5">Prazo para usar</label>
+                <input type="date" value={formBilhete.prazo_utilizacao}
+                  onChange={e => setFormBilhete(p => ({ ...p, prazo_utilizacao: e.target.value }))}
+                  className={INPUT} />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-sm font-medium text-gray-700 block mb-1.5">Valor do residual</label>
+                <input type="number" step="0.01" min="0" placeholder="0,00" value={formBilhete.valor_residual}
+                  onChange={e => setFormBilhete(p => ({ ...p, valor_residual: e.target.value }))}
+                  className={INPUT} />
+              </div>
+              <div>
+                <label className="text-sm font-medium text-gray-700 block mb-1.5">Status</label>
+                <select value={formBilhete.status}
+                  onChange={e => setFormBilhete(p => ({ ...p, status: e.target.value }))}
+                  className={INPUT}>
+                  <option value="A usar">A usar</option>
+                  <option value="Utilizado">Utilizado</option>
+                  <option value="Vencido">Vencido</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="text-sm font-medium text-gray-700 block mb-1.5">Observação</label>
+              <textarea rows={3} placeholder="Multa, condição de uso, o que a companhia falou..."
+                value={formBilhete.observacao}
+                onChange={e => setFormBilhete(p => ({ ...p, observacao: e.target.value }))}
+                className={INPUT} />
+            </div>
+            {erroBilhete && <p className="text-sm text-red-500">{erroBilhete}</p>}
+            <div className="flex gap-3 pt-2">
+              <button onClick={() => { setModalBilhete(false); setEditandoBilhete(null) }}
+                className="flex-1 py-2.5 rounded-xl text-sm font-semibold border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors">
+                Cancelar
+              </button>
+              <button onClick={salvarBilhete} disabled={salvandoBilhete}
+                className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white hover:opacity-80 transition-opacity disabled:opacity-50"
+                style={{ backgroundColor: '#18283A' }}>
+                {salvandoBilhete ? 'Salvando...' : editandoBilhete ? 'Salvar alterações' : 'Adicionar'}
               </button>
             </div>
           </div>
