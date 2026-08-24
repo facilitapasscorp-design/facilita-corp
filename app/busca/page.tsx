@@ -1389,7 +1389,13 @@ export default function Busca() {
 
             <div className="bg-white rounded-2xl p-6 shadow-sm space-y-5">
               <div className="flex gap-2 flex-wrap">
-                {([{ v: 'idavolta', l: 'Ida e volta' }, { v: 'ida', l: 'Só ida' }, { v: 'multiplos', l: 'Múltiplos destinos' }] as const).map(op => (
+                {/* 'multiplos' está escondido de propósito. A busca só manda o
+                    trecho[0] pra API, e a API nem aceita mais de um trecho: quem
+                    escolhesse 3 destinos comprava só o primeiro voo achando que
+                    tinha comprado a viagem inteira. O código do multitrecho segue
+                    aqui inteiro; é só devolver a opção à lista quando a busca
+                    passar a percorrer todos os trechos. */}
+                {([{ v: 'idavolta', l: 'Ida e volta' }, { v: 'ida', l: 'Só ida' }] as const).map(op => (
                   <button key={op.v} onClick={() => setTipo(op.v)}
                     className={`px-4 py-1.5 rounded-full text-sm font-medium transition-colors ${tipo === op.v ? 'text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
                     style={tipo === op.v ? { backgroundColor: AZUL } : {}}>{op.l}</button>
