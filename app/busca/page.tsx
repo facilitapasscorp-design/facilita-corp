@@ -208,6 +208,40 @@ function mascaraCartao(v: string): string {
 function mascaraValidade(v: string): string {
   return v.replace(/\D/g, '').slice(0, 4).replace(/(\d{2})(\d)/, '$1/$2')
 }
+function mascaraNascimento(v: string): string {
+  return v.replace(/\D/g, '').slice(0, 8)
+    .replace(/(\d{2})(\d)/, '$1/$2').replace(/(\d{2})(\d)/, '$1/$2')
+}
+function nascimentoParaIso(v: string): string {
+  const m = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/)
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : ''
+}
+function isoParaNascimento(v: string): string {
+  if (!v) return ''
+  const [y, m, d] = v.split('-')
+  return y && m && d ? `${d}/${m}/${y}` : ''
+}
+function diasNoMesAno(mes: number, ano: number): number {
+  const bissexto = ano % 4 === 0 && (ano % 100 !== 0 || ano % 400 === 0)
+  return [31, bissexto ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mes - 1]
+}
+
+/** Validação feita só com dd/mm/aaaa em números — nunca com `new Date(string)`,
+ *  que interpretaria a data como UTC e poderia cair um dia antes/depois por
+ *  fuso. Comparar com "hoje" é seguro porque não há string nenhuma sendo
+ *  parseada, só os componentes locais do relógio da máquina. */
+function erroDaNascimento(v: string): string | null {
+  if (!v) return null
+  const m = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/)
+  if (!m) return 'Data inválida'
+  const dia = Number(m[1]), mes = Number(m[2]), ano = Number(m[3])
+  if (ano < 1900 || mes < 1 || mes > 12 || dia < 1 || dia > diasNoMesAno(mes, ano)) return 'Data inválida'
+  const hoje = new Date()
+  const futura = ano > hoje.getFullYear()
+    || (ano === hoje.getFullYear() && mes > hoje.getMonth() + 1)
+    || (ano === hoje.getFullYear() && mes === hoje.getMonth() + 1 && dia > hoje.getDate())
+  return futura ? 'Data no futuro' : null
+}
 
 /** MM/AA precisa ser um mês real e um cartão que ainda não venceu.
  *  Sem isso, a consulta de parcelas nunca acontece e a emissão falha com um
@@ -436,6 +470,39 @@ function DatePicker({ value, onChange, minDate, placeholder, openSignal }: {
           </div>
         </>
       )}
+    </div>
+  )
+}
+
+function NascimentoInput({ value, onChange }: { value: string; onChange: (iso: string) => void }) {
+  const [texto, setTexto] = useState(() => isoParaNascimento(value))
+  const [erro, setErro] = useState<string | null>(null)
+
+  const [valorSincronizado, setValorSincronizado] = useState(value)
+  if (value !== valorSincronizado) {
+    setValorSincronizado(value)
+    setTexto(isoParaNascimento(value))
+  }
+
+  function handleChange(v: string) {
+    const masked = mascaraNascimento(v)
+    setTexto(masked)
+    setErro(null)
+    if (masked.length === 10 && !erroDaNascimento(masked)) onChange(nascimentoParaIso(masked))
+  }
+  function handleBlur() {
+    if (!texto) { setErro(null); return }
+    const err = erroDaNascimento(texto)
+    setErro(err)
+    if (!err) onChange(nascimentoParaIso(texto))
+  }
+
+  return (
+    <div>
+      <input type="text" inputMode="numeric" autoComplete="bday" placeholder="dd/mm/aaaa"
+        value={texto} onChange={e => handleChange(e.target.value)} onBlur={handleBlur}
+        className={INPUT} />
+      {erro && <p className="text-xs text-red-600 mt-1">{erro}</p>}
     </div>
   )
 }
@@ -1682,7 +1749,7 @@ export default function Busca() {
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           {p.tipo !== 'INF' && <div><label className="text-sm font-medium text-gray-700">CPF</label><input type="text" placeholder="000.000.000-00" value={p.cpf} onChange={e => atualizarPassageiro(idx, 'cpf', mascaraCPF(e.target.value))} className={INPUT} /></div>}
-                          <div><label className="text-sm font-medium text-gray-700">Data de nascimento</label><input type="date" value={p.nascimento} onChange={e => atualizarPassageiro(idx, 'nascimento', e.target.value)} className={INPUT} /></div>
+                          <div><label className="text-sm font-medium text-gray-700">Data de nascimento</label><NascimentoInput value={p.nascimento} onChange={v => atualizarPassageiro(idx, 'nascimento', v)} /></div>
                         </div>
                         {p.tipo === 'ADT' && <div><label className="text-sm font-medium text-gray-700">E-mail</label><input type="email" placeholder="seu@email.com" value={p.email} onChange={e => atualizarPassageiro(idx, 'email', e.target.value)} className={INPUT} /></div>}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
